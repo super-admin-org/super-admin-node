@@ -1,0 +1,70 @@
+{
+  "name": "@super-admin-org/super-admin",
+  "version": "0.1.0",
+  "description": "Admin panel for Express, NestJS, Koa, Fastify and every other Node.js framework: lists, forms, users, roles, permissions and menu.",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "super-admin": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "resources",
+    "THIRD_PARTY_NOTICES.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/super-admin-org/super-admin-node.git"
+  },
+  "homepage": "https://super-admin.org/node/",
+  "keywords": [
+    "admin",
+    "admin-panel",
+    "express",
+    "nestjs",
+    "koa",
+    "fastify",
+    "knex",
+    "rbac",
+    "crud"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "sync-views": "node scripts/sync-views.js",
+    "test": "tsc && node --test tests/*.test.js",
+    "prepack": "tsc"
+  },
+  "dependencies": {
+    "nunjucks": "^3.2.4"
+  },
+  "peerDependencies": {
+    "knex": ">=2.4"
+  },
+  "devDependencies": {
+    "@nestjs/common": "^12.7.6",
+    "@nestjs/core": "^12.7.6",
+    "@nestjs/platform-express": "^12.7.6",
+    "@nestjs/platform-fastify": "^12.7.6",
+    "@types/node": "^20.19.43",
+    "@types/nunjucks": "^3.2.7",
+    "better-sqlite3": "^13.2.0",
+    "express": "^5.3.0",
+    "fastify": "^5.12.10",
+    "knex": "^3.3.0",
+    "koa": "^3.3.1",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typescript": "^5.9.3"
+  }
+}

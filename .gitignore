@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.sqlite3
+*.db
+*.tgz
+demo_uploads/
+demo_logs/
