@@ -146,7 +146,7 @@ export function checkConditions(resource: Resource, conditions: Condition[]): vo
   }
 }
 
-type Kept = Record<string, string | string[]>;
+export type Kept = Record<string, string | string[]>;
 
 /** The rows an admin asked for: search, filters, scope, order, columns and page, from the URL. */
 export class Listing {
@@ -176,10 +176,10 @@ export class Listing {
     return listing;
   }
 
-  private constructor(
+  protected constructor(
     readonly resource: Resource,
     private readonly args: Fields,
-    private readonly address: string,
+    protected readonly address: string,
   ) {
     const { fields } = resource.source;
     this.search = this.last('q').replaceAll('\0', '').trim();
@@ -409,4 +409,22 @@ export function newOrder(rows: Row[], pk: string, name: string, ids: string[]): 
     .map((id, n): [Row, number] => [known.get(id)!, numbers[n]!])
     .filter(([row, number]) => row[name] === null || Number(row[name]) !== number)
     .map(([row, number]) => [row[pk] as Id, number]);
+}
+
+/** Previous, the pages around the current one, and next. */
+export function pageLinks(number: number, last: number, url: (page: number) => string): Row[] {
+  if (last < 2) {
+    return [];
+  }
+  const shown = [1, number - 2, number - 1, number, number + 1, number + 2, last].filter((page) => page >= 1 && page <= last);
+  const result: Row[] = [{ label: '‹', url: number > 1 ? url(number - 1) : '', active: false }];
+  let previous = 0;
+  for (const page of [...new Set(shown)].sort((a, b) => a - b)) {
+    if (page - previous > 1) {
+      result.push({ label: '…', url: '', active: false });
+    }
+    result.push({ label: String(page), url: url(page), active: page === number });
+    previous = page;
+  }
+  return [...result, { label: '›', url: number < last ? url(number + 1) : '', active: false }];
 }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 (2026-12-29)
+
+The features of the PHP edition that were still missing.
+
+- Ready-made looks for columns, with `{ name: 'status', show: cells.badge(...) }`: badges, progress bars, links, a copy button, hidden secrets, QR codes, pictures, downloads, carousels, JSON, small tables, and content that opens below the value or in a dialog. A column can have several, and exports keep the plain text.
+- `display` of a column may return a promise, in lists and exports too.
+- Related rows on the detail page: `panels: [one('category_id'), many('comments', { key: 'post_id' }), many('tags')]`, with sorting and pages, or a widget of your own.
+- `admin.form(...)` adds a page with a form that isn't a resource's, and `admin.steps(...)` one in steps. Nothing is stored until the last step is right.
+- Pictures of users, in the top bar, on the page Users and in User setting, when the panel has a `storage`.
+- The page Extensions shows what `admin.extend` added, and imports menu items and permissions that are missing.
+- `new Config()`, an extension with a page for settings of the application, which the code reads with `await config.get('site.title')`.
+- Commands `permissions`, `template`, `redact-log`, `export-seed` and `import-seed`.
+
+To upgrade, run `npx super-admin install ./admin.js` again. This adds the column `avatar` to `admin_users`, the table `admin_config`, and the menu items.
+
 ## 0.1.0 (2026-12-27)
 
 First release.

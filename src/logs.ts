@@ -346,6 +346,8 @@ interface Group {
  * such as `app.log.1`. It reads the formats of pino, winston, Python's logging, uvicorn, gunicorn and JSON lines.
  */
 export class LogViewer implements Extension {
+  readonly title = 'Log viewer';
+  readonly description = 'Shows log files, sums up their errors and suggests how to solve them.';
   readonly summary: boolean;
   private readonly own: Rule[] = [];
 

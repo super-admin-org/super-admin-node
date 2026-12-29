@@ -1,6 +1,8 @@
 // The panel of the examples. In your own project, require '@super-admin-org/super-admin'.
 const knexOf = require('knex');
-const { Admin, Helpers, KnexBackend, LocalStorage, LogViewer, Scheduling, fieldset, hasMany, html, row, rows, tab, when, widgets: w } = require('..');
+const {
+  Admin, Config, Helpers, KnexBackend, LocalStorage, LogViewer, Scheduling, cells, fieldset, hasMany, html, many, one, row, rows, tab, when, widgets: w,
+} = require('..');
 
 const knex = knexOf({ client: 'better-sqlite3', connection: { filename: process.env.DEMO_DB ?? 'demo.sqlite3' }, useNullAsDefault: true });
 const backend = new KnexBackend(knex);
@@ -23,7 +25,18 @@ admin.resource('products', {
   list: [
     'id', { name: 'photo', hidden: true }, { name: 'name', edit: true, display: (row) => html(`<strong>${admin.escape(row.name)}</strong>`) },
     { name: 'category_id', edit: true }, { name: 'price', edit: true, total: true }, { name: 'status', edit: 'radio' }, { name: 'in_stock', edit: true },
-    { name: 'labels', hidden: true }, { name: 'sale_from', edit: true, hidden: true },
+    { name: 'labels', show: cells.badge({ new: 'info', sale: 'danger' }) }, { name: 'sale_from', edit: true, hidden: true },
+    { name: 'weight', show: cells.progress(5000), hidden: true },
+  ],
+  show: [
+    'id', { name: 'photo', show: cells.image() }, { name: 'name', show: cells.copy() }, 'category_id', 'price',
+    { name: 'status', show: cells.badge({ live: 'success' }) }, 'in_stock', { name: 'weight', show: cells.progress(5000) },
+    { name: 'labels', show: cells.badge({ new: 'info', sale: 'danger' }) }, 'description',
+    { name: 'sizes', show: cells.modal('Sizes', (row) => sizeTable(row.sizes), 'Show the sizes') },
+  ],
+  panels: [
+    one('category_id', { list: ['name', 'shown'] }),
+    many('reviews', { key: 'product_id', list: ['author', 'stars', 'shown'], sort: '-id', kinds: { shown: 'boolean' } }),
   ],
   form: [
     tab('Product',
@@ -68,6 +81,8 @@ admin.resource('tasks', {
   filters: ['admin_user_id'],
 });
 
+const sizeTable = (sizes) => w.table({ headers: ['Size', 'Stock'], rows: (sizes ?? []).map(({ size, stock }) => [size, stock]) });
+
 async function update(rows, values) {
   const products = (await admin.ready()).get('products').source; // Its changes are in the change history.
   for (const { id } of rows) {
@@ -105,6 +120,23 @@ admin.page('stock', 'Stock', async (visit) => {
   ]);
 }, { icon: 'icon-chart-bar' });
 
+admin.form('prices', 'Change all prices', [{ name: 'percent', kind: 'number', required: true, min: -90, max: 100, append: '%' }], async (_visit, { percent }) => {
+  const products = (await admin.ready()).get('products').source;
+  const all = await knex('products').select('id', 'price');
+  for (const { id, price } of all) {
+    await products.update(id, { price: Math.round(price * (100 + Number(percent))) / 100 });
+  }
+  return `Changed ${all.length} prices.`;
+}, { icon: 'icon-calculator', description: 'Raises or lowers the price of every product.', submit: 'Change', confirm: 'Change the price of every product?' });
+
+admin.steps('arrivals', 'New arrival', [
+  { key: 'product', title: 'Product', items: [{ name: 'name', required: true }, { name: 'price', kind: 'number', required: true, min: 0, prepend: '$' }] },
+  { key: 'stock', title: 'Stock', description: 'Can it be sold now?', items: [{ name: 'in_stock', label: 'In stock', kind: 'switch' }] },
+], async (visit, { product, stock }) => {
+  const id = await (await admin.ready()).get('products').source.create({ ...product, ...stock, category_id: 1, position: 0 });
+  return { url: visit.url(`/products/${id}`), message: 'Added.' };
+}, { icon: 'icon-plus' });
+
 admin.manual('stock', {
   english: 'Shows which products can be sold now.',
   bangla: 'এখন কোন পণ্য বিক্রি করা যাবে তা দেখায়।',
@@ -128,7 +160,8 @@ scheduling.task('Count what is sold out', '*/5 * * * *', async (run) => {
   run.write(`${await countOf(knex('products').where({ in_stock: false }))} products are sold out.`);
 });
 
-admin.extend(helpers, new LogViewer('demo_logs'), scheduling);
+const config = new Config(); // await config.get('site.title') reads a setting of the page Config.
+admin.extend(helpers, new LogViewer('demo_logs'), scheduling, config);
 
 /** The application's own tables. */
 async function migrate() {
@@ -180,8 +213,12 @@ async function migrate() {
   await knex('categories').insert([{ name: 'Books', position: 1 }, { name: 'Games', position: 2 }]);
   await knex('categories').insert({ name: 'Novels', position: 3, parent_id: 1 });
   await knex('products').insert(
-    Array.from({ length: 45 }, (_, n) => ({ name: `Product ${n + 1}`, category_id: (n % 2) + 1, price: (n + 1) * 1.5, status: n % 3 ? 'live' : 'draft', position: n + 1 })),
+    Array.from({ length: 45 }, (_, n) => ({
+      name: `Product ${n + 1}`, category_id: (n % 2) + 1, price: (n + 1) * 1.5, status: n % 3 ? 'live' : 'draft', position: n + 1,
+      weight: (n + 1) * 100, labels: n % 5 === 4 ? '["new"]' : null, sizes: JSON.stringify([{ size: 'S', stock: n + 1 }, { size: 'L', stock: 2 }]),
+    })),
   );
+  await knex('reviews').insert([['Lena', 5], ['Tom', 4], ['Mina', 5]].map(([author, stars]) => ({ product_id: 45, author, stars })));
 }
 
 module.exports = { admin, migrate, scheduling, site };

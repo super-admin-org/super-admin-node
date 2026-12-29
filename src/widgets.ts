@@ -8,7 +8,7 @@ import * as nunjucks from 'nunjucks';
 
 import { escape, html, htmlOf } from './markup';
 
-const views = new nunjucks.Environment(new nunjucks.FileSystemLoader(join(__dirname, '../resources/templates')), {
+export const views = new nunjucks.Environment(new nunjucks.FileSystemLoader(join(__dirname, '../resources/templates')), {
   autoescape: true,
   trimBlocks: true,
   lstripBlocks: true,

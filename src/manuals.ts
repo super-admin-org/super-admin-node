@@ -57,7 +57,10 @@ export function checkManual(page: string, manual: Manual): Manual {
   return manual;
 }
 
-const panelsOwn = (admin: Admin, page: string): boolean => page === 'dashboard' || page.startsWith('auth/') || admin.tools.has(page);
+export const panelsOwn = (admin: Admin, page: string): boolean => page === 'dashboard' || page.startsWith('auth/') || ofExtension(admin, page);
+
+const ofExtension = (admin: Admin, page: string): boolean =>
+  admin.tools.has(page) || [...admin.guards.keys()].some((slug) => page === slug || page.startsWith(slug + '/'));
 
 async function generic(admin: Admin): Promise<Map<string, Manual>> {
   const found = new Map<string, Manual>();
@@ -75,7 +78,7 @@ async function generic(admin: Admin): Promise<Map<string, Manual>> {
 /** The manual of every page: the application's own, else the panel's, else the generic one. The panel's pages come first. */
 export async function collect(admin: Admin): Promise<Map<string, Manual>> {
   const { pages, tools } = textsOf();
-  const manuals = new Map(Object.entries({ ...pages, ...Object.fromEntries(Object.entries(tools).filter(([page]) => admin.tools.has(page))) }));
+  const manuals = new Map(Object.entries({ ...pages, ...Object.fromEntries(Object.entries(tools).filter(([page]) => ofExtension(admin, page))) }));
   for (const [page, one] of await generic(admin)) {
     if (!manuals.has(page)) {
       manuals.set(page, one);

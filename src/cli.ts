@@ -21,17 +21,27 @@ const HELP = `Usage: super-admin <command> <file> [username] [options]
   schedule <file>                   list the scheduled tasks, run one, or run them all when they are due
   make <file> <table>               write the resource of a table
 
+  permissions <file>                add permissions to list, view, create, edit and delete, for each resource and page
+  template <file> [name]            list the templates of the panel, or switch to one
+  redact-log <file>                 mask passwords and other secrets in the old entries of the operation log
+  export-seed <file> <path>         write the menu, roles and permissions to a JSON file
+  import-seed <file> <path>         put the menu, roles and permissions of such a file into the database
+
   --username <name>   the first account's name, for install (default: admin)
   --administrator     give the account the Administrator role, for create-user
   --enable, --permissions, --rows, --users on|off
                       the switches, for hierarchy
   --prune <days>      delete the entries older than this many days, for history
-  --force             delete without asking
+  --force             delete, or replace the menu, without asking, for history and import-seed
   --run <title>       run this task now, for schedule
   --work              run the tasks when they are due, until you stop it, for schedule
   --folder <folder>   where the file goes, such as admin, for make
   --preview           show the code, and write nothing
   --replace           replace a file that exists
+  --resources <slugs> only these, with commas between them, for permissions
+  --reset             go back to the template of the application's code
+  --dry-run           count the entries that hold a secret, and change none, for redact-log
+  --users             add the accounts, with the hashes of their passwords, for export-seed
 
 <file> exports your Admin as "admin", or by default.
 A password comes from SUPER_ADMIN_PASSWORD, or is asked for.`;

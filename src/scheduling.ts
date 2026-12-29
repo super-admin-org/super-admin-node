@@ -65,6 +65,8 @@ export interface SchedulingOptions {
  * A run that was due while nothing ran is not made up for.
  */
 export class Scheduling implements Extension {
+  readonly title = 'Scheduling';
+  readonly description = 'Scheduled tasks with their last and next runs.';
   readonly timezone: string;
   readonly allowRun: boolean;
   readonly tasks = new Map<string, Task>();

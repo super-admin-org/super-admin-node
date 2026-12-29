@@ -1,4 +1,6 @@
 /** A table with its list, form and detail page. */
+import { applyLooks, plainOf, Shown } from './cells';
+import type { Look } from './cells';
 import { Batch } from './files';
 import type { Storage, Upload } from './files';
 import { elementOf, FILES, Form, text, TEXTS, toInput } from './forms';
@@ -7,6 +9,7 @@ import type { Fields } from './http';
 import { checkConditions, checkFilter, newOrder, paramOf, Runner } from './lists';
 import type { Action, Filter, Scope } from './lists';
 import { escape, html, htmlOf, plainText } from './markup';
+import type { Panel, Planned } from './related';
 import { headline, Invalid, isSecret, Owned } from './source';
 import { Tree, walk } from './tree';
 import type { TreeOptions } from './tree';
@@ -16,8 +19,10 @@ import type { Backend, Choice, Field, Id, Row, Source, SourceOptions } from './s
 export interface Column {
   name: string;
   label?: string;
-  /** Gets the row and returns the content. Text is escaped; return `html(...)` for HTML. */
+  /** Gets the row and returns the content, or a promise of it. Text is escaped; return `html(...)` for HTML. */
   display?: (row: Row) => unknown;
+  /** How the value looks: one of the functions in `cells`, such as `cells.badge()`, or several, one after another. */
+  show?: Look | Look[];
   /**
    * Lets the admin change the value in the list. True chooses the input that suits the field; or name one: text, textarea,
    * switch, select, radio, checkboxes, or order, for arrows that move the row up and down the order of a whole number field.
@@ -44,6 +49,8 @@ export interface ResourceOptions extends SourceOptions {
   /** Field names, inputs, and the parts tab, row, fieldset, when, hasMany, embeds, rows, divider and htmlBlock. */
   form?: FormItem[];
   show?: (string | Column)[];
+  /** What stands below the detail page: `one(...)`, `many(...)`, or a function that gets the row and returns a widget. */
+  panels?: Panel[];
   /** The text fields the search box looks in. */
   search?: string[];
   filters?: (string | Filter)[];
@@ -118,6 +125,8 @@ export class Resource {
   readonly canCreate: boolean;
   readonly owner: string;
   readonly locked: NonNullable<ResourceOptions['locked']>;
+  /** Set once the other tables are read. */
+  panels: Planned[] = [];
   history: boolean;
   exportLimit: number;
   saving: ResourceOptions['saving'];
@@ -371,10 +380,31 @@ export class Resource {
     return [[this.field(tree.parent).nullable ? '' : 0, 'None (at the top)'], ...tree.parents(await this.rows(), row)];
   }
 
+  private optionLabel(name: string, value: unknown): string | undefined {
+    return this.optionsOf(name).find(([id]) => String(id) === String(value))?.[1];
+  }
+
   /** The content of a cell. `url` gives the address of an uploaded file. */
-  text(column: Column, row: Row, labels: Labels, url: (path: string) => string = String): unknown {
+  async text(column: Column, row: Row, labels: Labels, url: (path: string) => string = String): Promise<unknown> {
+    const { show, ...bare } = column;
+    const looks = [show ?? []].flat();
+    if (looks.length === 0) {
+      return this.content(bare, row, labels, url);
+    }
+    const content = await this.content(bare, row, labels, url);
+    const value: unknown = column.display ? content : row[column.name];
+    const isList = !column.display && Array.isArray(value) && !value.some((one) => typeof one === 'object');
+    const parts = isList
+      ? (value as unknown[]).map((one) => labels[column.name]?.get(String(one)) ?? this.optionLabel(column.name, one) ?? String(one))
+      : [];
+    const own = htmlOf(content);
+    return applyLooks(looks, new Shown(row, value, own === null ? String(content) : plainText(own), url, parts, own === null ? null : content));
+  }
+
+  /** The content without the looks. */
+  private async content(column: Column, row: Row, labels: Labels, url: (path: string) => string): Promise<unknown> {
     if (column.display) {
-      return column.display(row) ?? '';
+      return (await column.display(row)) ?? '';
     }
     const value: unknown = row[column.name];
     const { kind } = this.field(column.name);
@@ -396,7 +426,7 @@ export class Resource {
     if (FILES.includes(inputKind)) {
       return fileLinks([value].flat() as string[], inputKind.startsWith('image'), url);
     }
-    const optionOf = (one: unknown): string | undefined => this.optionsOf(column.name).find(([id]) => String(id) === String(one))?.[1];
+    const optionOf = (one: unknown): string | undefined => this.optionLabel(column.name, one);
     if (input && Array.isArray(value) && !value.some((one) => typeof one === 'object')) {
       return value.map((one) => optionOf(one) ?? String(one)).join(', ');
     }
@@ -430,30 +460,36 @@ export class Resource {
   }
 
   /** The content of a cell as text, for an export. */
-  plain(column: Column, row: Row, labels: Labels, url: (path: string) => string): string {
+  async plain(column: Column, row: Row, labels: Labels, url: (path: string) => string): Promise<string> {
     const input = this.form.named(column.name);
     if (!column.display && isGroup(column)) {
       return (column.edit as string[]).filter((name) => row[name]).map((name) => this.label(name)).join(', ');
     }
-    if (!column.display && input && FILES.includes(this.form.kind(input))) {
+    if (!column.display && !column.show && input && FILES.includes(this.form.kind(input))) {
       return ([row[column.name]].flat() as string[]).filter(Boolean).map(url).join(', ');
     }
-    const shown = this.text(column, row, labels, url);
+    const shown = await this.text(column, row, labels, url);
+    const known = plainOf(shown);
+    if (known !== null) {
+      return known;
+    }
     const content = htmlOf(shown);
     return content === null ? String(shown) : plainText(content);
   }
 
   /** What the template needs for the cell of the column at this position. `link` is where a change is sent, if it may be. */
-  cell(n: number, row: Row, labels: Labels, choices: Record<string, Choice[]>, url: (path: string) => string, link: string): Row {
+  async cell(
+    n: number, row: Row, labels: Labels, choices: Record<string, Choice[]>, url: (path: string) => string, link: string,
+  ): Promise<Row> {
     const column = this.columns[n] as Column;
     const { kind, inputs } = this.editors.get(n) ?? { kind: '', inputs: [] };
     const switches = kind === 'switches' && !column.display;
     if (!kind || !link) {
-      return { shown: switches ? this.plain(column, row, labels, url) : shownOf(this.text(column, row, labels, url)), kind: '' };
+      return { shown: switches ? await this.plain(column, row, labels, url) : shownOf(await this.text(column, row, labels, url)), kind: '' };
     }
     const name = inputs.length === 1 ? inputs[0]!.name : column.name;
     const cell: Row = {
-      shown: switches ? '' : shownOf(this.text(column, row, labels, url)), kind, name, n, url: link, value: '', type: 'text', options: [], switches: [],
+      shown: switches ? '' : shownOf(await this.text(column, row, labels, url)), kind, name, n, url: link, value: '', type: 'text', options: [], switches: [],
     };
     const value: unknown = row[column.name];
     if (kind === 'switch' || kind === 'switches') {

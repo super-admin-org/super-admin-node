@@ -44,7 +44,9 @@ export async function trackedTables(admin: Admin): Promise<Tables> {
   const found: Tables = new Map();
   for (const [name, title] of SYSTEM) {
     const source = await admin.backend.system(name);
-    found.set(source.table, { source, title, secrets: new Set(name === 'users' ? ['password'] : []), page: `auth/${name}` });
+    const page = `auth/${name}`;
+    const resource = name === 'users' && admin.storage ? await PLACED[page]?.(admin.backend, undefined, true) : undefined; // For the avatars.
+    found.set(source.table, { source, title, secrets: new Set(name === 'users' ? ['password'] : []), resource, page });
   }
   const add = (source: Source, title: string, form?: Form, resource?: Resource): void => {
     const one = found.get(source.table) ?? { source, title, secrets: new Set<string>(), page: '' };

@@ -9,19 +9,23 @@ import { expressHandler, fastifyPlugin, fetchHandler, koaMiddleware, nodeHandler
 import { IMAGES, isLink } from './files';
 import type { Storage } from './files';
 import { EXPORT_TYPES, writeExport } from './export';
+import { extensionsPage } from './extensions';
+import { FormPage, StepsPage } from './formpages';
+import type { FormPageOptions, Handle, OwnPage, Step, StepsOptions } from './formpages';
 import { childSources } from './forms';
-import type { Form, Input } from './forms';
+import type { Form, FormItem, Input } from './forms';
 import { Hierarchy, hierarchyPanel, keyOf, permissionsOf, saveHierarchy } from './hierarchy';
 import { historyPage, historyResource, Recorder, TRASH } from './history';
 import { MAX_BODY, PanelResponse, parsePairs, Stop } from './http';
 import type { Fields, PanelRequest } from './http';
-import { Listing, whole } from './lists';
+import { Listing, pageLinks, whole } from './lists';
 import type { Redirect, Runner } from './lists';
 import { BASE, Look, RESOURCES } from './looks';
 import { checkManual, shownManual } from './manuals';
 import type { Manual } from './manuals';
 import { escape, html } from './markup';
 import { ADMINISTRATOR, User } from './permissions';
+import { plan, relatedView } from './related';
 import { Resource } from './resource';
 import type { Column, ResourceOptions } from './resource';
 import { REMEMBER_SECONDS, SESSION_COOKIE, Signer, Throttle, dummyHash, hashPassword, newSession, same, seconds, verifyPassword } from './security';
@@ -32,8 +36,8 @@ import { check, Settings } from './settings';
 import { Invalid, recording } from './source';
 import type { Backend, Condition, Id, Row, Source, SourceOptions } from './source';
 import { PLACED, settingResource, systemResources } from './system';
-import { missing } from './tools';
-import type { Extension, Tool } from './tools';
+import { installed, missing } from './tools';
+import type { Extension, Installed, Tool } from './tools';
 import { MAX_TREE } from './tree';
 import type { Node, Tree } from './tree';
 import { VERSION } from './version';
@@ -220,9 +224,12 @@ export class Admin {
   private readonly secureCookie: boolean | undefined;
   private readonly defined = new Map<string, { table: string; options: ResourceOptions }>();
   /** The pages of your own, by slug. */
-  readonly pages = new Map<string, { slug: string; title: string; icon: string; content: PageContent }>();
+  readonly pages = new Map<string, OwnPage>();
   /** The pages of extensions, by slug. */
   readonly tools = new Map<string, Tool>();
+  /** The permissions of the resources and pages that extensions added, by slug. */
+  readonly guards = new Map<string, Tool['permission']>();
+  readonly extensions: Installed[] = [];
   scheduling?: Scheduling;
   /** The folders that `load` has read. */
   readonly loaded: string[] = [];
@@ -301,9 +308,41 @@ export class Admin {
 
   /** Adds a page of your own, which shows what `content` returns. */
   page(slug: string, title: string, content: PageContent, options: { icon?: string } = {}): this {
-    this.free(slug);
-    this.pages.set(slug, { slug, title, icon: options.icon ?? 'icon-file-alt', content });
+    return this.addPage({
+      slug, title, icon: options.icon ?? 'icon-file-alt',
+      open: async (_admin, ctx) => {
+        if (ctx.request.method !== 'GET') {
+          throw missing();
+        }
+        return this.show(ctx, ctx.user as User, title, content);
+      },
+    });
+  }
+
+  private addPage(page: OwnPage): this {
+    this.free(page.slug);
+    if (page.form?.uploads.length && !this.storage) {
+      throw new Error(`Super Admin: ${page.slug} has file fields, so Admin needs a storage.`);
+    }
+    this.pages.set(page.slug, page);
     return this;
+  }
+
+  /**
+   * Adds a page with a form that isn't a resource's. `items` are inputs with a kind, and any layout. `handle` gets the Visit and the
+   * values, in a transaction. It returns the message the admin sees, or a Redirect, and throws Invalid to refuse. Opening the page
+   * takes a permission for GET, and sending the form one for POST.
+   */
+  form(slug: string, title: string, items: FormItem[], handle: Handle, options: FormPageOptions = {}): this {
+    return this.addPage(new FormPage(slug, title, items, handle, options));
+  }
+
+  /**
+   * Adds a page with a form in steps. `done` gets the Visit and the values of every step by its key, once all of them are right, and
+   * returns what the function of `form` does. Until then nothing is stored: the page carries what was filled in, encrypted.
+   */
+  steps(slug: string, title: string, steps: Step[], done: Handle, options: StepsOptions = {}): this {
+    return this.addPage(new StepsPage(slug, title, steps, done, options));
   }
 
   /**
@@ -311,8 +350,22 @@ export class Admin {
    * `register(admin)`. The command `menu` then adds their pages to the menu, and their permissions.
    */
   extend(...extensions: Extension[]): this {
-    extensions.forEach((one) => one.register(this));
+    extensions.forEach((one) => this.extensions.push(installed(this, one)));
     return this;
+  }
+
+  /** Gives a resource or page of an extension a permission. The menu item then asks for it. */
+  guard(slug: string, permission: Tool['permission']): this {
+    if (!this.defined.has(slug) && !this.pages.has(slug)) {
+      throw new Error(`Super Admin: there is no resource or page "${slug}" to guard.`);
+    }
+    this.guards.set(slug, permission);
+    return this;
+  }
+
+  /** The slugs of the resources, pages and tools. */
+  get slugs(): string[] {
+    return [...this.defined.keys(), ...this.pages.keys(), ...this.tools.keys()];
   }
 
   /** Adds a page of an extension. */
@@ -394,6 +447,16 @@ export class Admin {
         }
         resources.set(slug, resource);
       }
+      for (const [slug, { options }] of this.defined) {
+        const resource = resources.get(slug) as Resource;
+        resource.panels = await plan(resource, options.panels ?? [], (table, own) => {
+          const known = [...this.defined.values()].find((one) => one.table === table)?.options ?? {};
+          const { pk, relations, many, kinds } = known;
+          return this.backend.source(table, {
+            pk: own.pk ?? pk, relations: own.relations ?? relations, many: own.many ?? many, kinds: { ...kinds, ...own.kinds },
+          });
+        });
+      }
       return resources;
     })().catch((error: unknown) => {
       this.built = undefined; // The table may be there on the next request.
@@ -403,7 +466,7 @@ export class Admin {
 
   /** The panel's own pages. */
   system(): Promise<Map<string, Resource>> {
-    return (this.own ??= systemResources(this.backend).catch((error: unknown) => {
+    return (this.own ??= systemResources(this.backend, this.storage !== undefined).catch((error: unknown) => {
       this.own = undefined;
       throw error;
     }));
@@ -545,6 +608,9 @@ export class Admin {
     if (path === '/auth/templates' && ['GET', 'PUT', 'DELETE'].includes(method)) {
       return account.templates(this, ctx);
     }
+    if (/^\/auth\/extensions(\/|$)/.test(path)) {
+      return extensionsPage(this, ctx, path.split('/').slice(3));
+    }
     if (path === '/auth/users/hierarchy' && method === 'PUT') {
       return saveHierarchy(this, ctx);
     }
@@ -569,9 +635,9 @@ export class Admin {
         return tool.open(this, ctx, parts.slice(size));
       }
     }
-    const own = method === 'GET' ? this.pages.get(path.slice(1)) : undefined;
+    const own = this.pages.get(path.slice(1));
     if (own) {
-      return this.show(ctx, user, own.title, own.content);
+      return own.open(this, ctx);
     }
     const [known, rest] = await this.find(path);
     if (!known) {
@@ -603,7 +669,7 @@ export class Admin {
       }
     } else if (first === 'create' && rest.length === 1) {
       if (method === 'GET' && resource.canCreate) {
-        return this.form(ctx, resource, null);
+        return this.rowForm(ctx, resource, null);
       }
     } else {
       const row = rest.length < 3 ? await resource.source.get(decode(first)) : null;
@@ -616,7 +682,7 @@ export class Admin {
       }
       if (action !== undefined) {
         if (action === 'edit' && method === 'GET' && writes) {
-          return this.form(ctx, resource, row);
+          return this.rowForm(ctx, resource, row);
         }
         if (action === 'switch' && method === 'PUT' && writes && resource.tree?.switch) {
           return this.toggle(ctx, resource, resource.tree, row, user);
@@ -650,7 +716,7 @@ export class Admin {
   async reached(ctx: Context, resource: Resource): Promise<Resource> {
     const placed = PLACED[resource.slug];
     if (placed) {
-      return placed(this.backend, await ctx.hierarchy());
+      return placed(this.backend, await ctx.hierarchy(), this.storage !== undefined);
     }
     if (!resource.owner) {
       return resource;
@@ -735,18 +801,19 @@ export class Admin {
   private async setting(ctx: Context, user: User): Promise<PanelResponse> {
     const { request } = ctx;
     const users = await this.backend.system('users');
-    const resource = settingResource(users);
+    const resource = settingResource(users, async (values) => {
+      if (values.password === undefined) {
+        return values;
+      }
+      if (!(await verifyPassword(request.value('current_password'), user.password))) {
+        throw new Invalid('Enter your current password to change it.');
+      }
+      return { ...values, password: await hashPassword(values.password as string) };
+    }, this.storage !== undefined);
     let errors: Record<string, string> = {};
     if (request.method === 'PUT') {
       try {
-        const values = await resource.form.read(request.form, {}, (await users.get(user.id)) ?? {});
-        if (values.password !== undefined) {
-          if (!(await verifyPassword(request.value('current_password'), user.password))) {
-            throw new Invalid('Enter your current password to change it.');
-          }
-          values.password = await hashPassword(values.password as string);
-        }
-        await users.update(user.id, values);
+        const { values } = await resource.save(this.backend, this.storage, request.form, request.files, await users.get(user.id));
         if (values.password !== undefined) {
           ctx.session.mark = this.mark({ ...ctx.account, ...values });
         }
@@ -758,7 +825,7 @@ export class Admin {
       }
     }
     const failed = Object.keys(errors).length > 0;
-    const nodes = await resource.form.view((await users.get(user.id)) ?? {}, failed ? request.form : null, errors, String);
+    const nodes = await resource.form.view((await users.get(user.id)) ?? {}, failed ? request.form : null, errors, this.fileUrl(ctx));
     const current = { ...nodes.at(-1)?.field, name: 'current_password', label: 'Current password', help: 'Only needed for a new password.', error: '' };
     const page = {
       title: 'User setting',
@@ -769,6 +836,7 @@ export class Admin {
       after: [],
       following: [],
       error: errors._form ?? '',
+      uploads: resource.form.uploads.length > 0,
     };
     return this.render(ctx, 'form.html', page, failed ? 422 : 200, 'auth/setting');
   }
@@ -819,23 +887,28 @@ export class Admin {
     const choices = await resource.choices(listing.columns, rows);
     const fileUrl = this.fileUrl(ctx);
     const actions = await this.actions(ctx, resource, failed);
-    const shown = rows.map((row) => {
+    const shown: Row[] = [];
+    for (const row of rows) {
       const id = String(row[source.pk]);
       const one = `${path}/${encodeURIComponent(id)}`;
       const locked = Boolean(resource.locked(row));
       const free = !resource.readOnly && !locked;
       const [show, edit] = [ctx.link('GET', one), free ? ctx.editLink(resource, one) : ''];
       const change = free && ctx.may('PUT', one) ? request.url(one) : '';
-      return {
+      const cells: Row[] = [];
+      for (const n of listing.columns) {
+        cells.push(await resource.cell(n, row, labels, choices, fileUrl, change));
+      }
+      shown.push({
         id,
-        cells: listing.columns.map((n) => resource.cell(n, row, labels, choices, fileUrl, change)),
+        cells,
         show,
         edit,
         destroy: free ? ctx.link('DELETE', one) : '',
         locked,
         open: options.doubleClick ? edit || show : '',
-      };
-    });
+      });
+    }
 
     const mayOrder = resource.order !== '' && ctx.may('PUT', path);
     const dragging = mayOrder && listing.dragging;
@@ -904,7 +977,7 @@ export class Admin {
       fix: options.fixColumns?.some(Boolean) ? options.fixColumns.join(' ') : '',
       hotkeys: options.hotkeys ?? false,
       sizes: listing.sizes.map((value) => ({ value, selected: value === listing.perPage })),
-      links: links(number, last, (page) => listing.url(which(page))),
+      links: pageLinks(number, last, (page) => listing.url(which(page))),
       hierarchy: resource.slug === 'auth/users' ? await hierarchyPanel(ctx) : null,
     }, failed || quick ? 422 : 200, resource.slug);
   }
@@ -981,7 +1054,7 @@ export class Admin {
     return this.back(ctx, resource);
   }
 
-  private headers(listing: Listing, columns: Column[]): Row[] {
+  headers(listing: Listing, columns: Column[]): Row[] {
     const { resource, sort } = listing;
     return columns.map(({ name, label, help }) => {
       const kind = Object.hasOwn(resource.source.fields, name) ? resource.field(name).kind : 'json';
@@ -1067,7 +1140,13 @@ export class Admin {
         const { rows: found } = await listing.rows({ page, perPage, counted: false }, only);
         const rows = await resource.related(columns, found);
         const labels = await resource.labels(columns, rows);
-        lines.push(...rows.map((row) => columns.map((column) => resource.plain(column, row, labels, fileUrl))));
+        for (const row of rows) {
+          const line: string[] = [];
+          for (const column of columns) {
+            line.push(await resource.plain(column, row, labels, fileUrl));
+          }
+          lines.push(line);
+        }
         if (which === 'page' || rows.length < perPage) {
           break;
         }
@@ -1179,7 +1258,7 @@ export class Admin {
     }
     const one = request.url(`/${resource.slug}/${encodeURIComponent(String(pk))}`);
     const labels = await resource.labels([resource.columns[n] as Column], [now]);
-    const cell = resource.cell(n, now, labels, await resource.choices([n], [now]), this.fileUrl(ctx), one);
+    const cell = await resource.cell(n, now, labels, await resource.choices([n], [now]), this.fileUrl(ctx), one);
     return PanelResponse.json({ cell: (await this.look(ctx)).views.render('cell.html', { cell }) });
   }
 
@@ -1193,7 +1272,7 @@ export class Admin {
     const shown = resource.details.filter((column) => !hidden.includes(column.name));
     const fields: Row[] = [];
     for (const column of shown) {
-      const value = (await resource.text(column, row, labels, this.fileUrl(ctx))) ?? ''; // Some of the panel's own take a query.
+      const value = await resource.text(column, row, labels, this.fileUrl(ctx));
       fields.push({ label: column.label ?? resource.label(column.name), value });
     }
     return this.render(ctx, 'show.html', {
@@ -1204,10 +1283,11 @@ export class Admin {
       actions,
       scripts: actions.some((action) => (action.cells as Row[]).length > 0),
       fields,
+      panels: await relatedView(this, ctx, resource, row, ctx.request.url(`${path}/${encodeURIComponent(pk)}`)),
     }, 200, resource.slug + '/show');
   }
 
-  private async form(ctx: Context, resource: Resource, row: Row | null, errors: Record<string, string> = {}): Promise<PanelResponse> {
+  private async rowForm(ctx: Context, resource: Resource, row: Row | null, errors: Record<string, string> = {}): Promise<PanelResponse> {
     const path = '/' + resource.slug;
     const failed = Object.keys(errors).length > 0;
     const one = row ? `${path}/${encodeURIComponent(String(row[resource.source.pk]))}` : null;
@@ -1257,7 +1337,7 @@ export class Admin {
     try {
       saved = await resource.save(this.backend, this.storage, request.form, request.files, row, quick);
     } catch (error) {
-      return quick ? this.list(ctx, resource, undefined, errorsOf(error)) : this.form(ctx, resource, row, errorsOf(error));
+      return quick ? this.list(ctx, resource, undefined, errorsOf(error)) : this.rowForm(ctx, resource, row, errorsOf(error));
     }
     const { pk, values } = saved;
     if (row && row.id === user.id && values.password !== undefined && resource.slug === 'auth/users') {
@@ -1299,7 +1379,7 @@ export class Admin {
 
   // Files
 
-  private fileUrl(ctx: Context): (path: string) => string {
+  fileUrl(ctx: Context): (path: string) => string {
     return (path) =>
       isLink(path) ? path : this.storage?.url?.(path) || ctx.request.url('/_files/' + path.split('/').map(encodeURIComponent).join('/'));
   }
@@ -1337,13 +1417,14 @@ export class Admin {
     const [resource] = await this.find(path);
     const passwords = (of: Form, before = ''): string[] => of.inputs.filter((input) => of.kind(input) === 'password').map(({ name }) => before + name);
     const hidden = resource ? [...passwords(resource.form), ...[...resource.actions].flatMap(([key, runner]) => passwords(runner.form, key + '.'))] : [];
+    hidden.push(...(this.pages.get(path.slice(1))?.secrets ?? []));
     if (path.startsWith('/auth/two-factor')) {
       hidden.push('code', 'recovery_code');
     }
     const raw = method === 'GET' ? query : form;
     const sent: Row = {};
     for (const [name, values] of Object.entries(raw)) {
-      if (name === '_token' || name === '_method') {
+      if (['_token', '_method', '_state'].includes(name)) {
         continue;
       }
       const keys = raw[`${name}._keys`]; // The names in a field with keys and values.
@@ -1432,6 +1513,7 @@ export class Admin {
       two_factor: url('/auth/two-factor'),
       logout: url('/auth/logout'),
       user: ctx.user?.name ?? '',
+      avatar: ctx.user && this.storage && ctx.account.avatar ? this.fileUrl(ctx)(ctx.account.avatar as string) : '',
       menu: ctx.user ? await this.menu(ctx, ctx.user) : [],
       notice: ctx.notice,
       problem: ctx.problem,
@@ -1495,22 +1577,4 @@ function referer(ctx: Context): [path: string, query: string] {
 function sumText(value: number | string | null, kind: string): string {
   const [whole = '0', digits = ''] = (typeof value === 'string' ? value : (value ?? 0).toFixed(6)).split('.');
   return kind === 'integer' ? whole : `${whole}.${digits.slice(0, 6).replace(/0+$/, '').padEnd(2, '0')}`;
-}
-
-/** Previous, the pages around the current one, and next. */
-function links(number: number, last: number, url: (page: number) => string): Row[] {
-  if (last < 2) {
-    return [];
-  }
-  const shown = [1, number - 2, number - 1, number, number + 1, number + 2, last].filter((page) => page >= 1 && page <= last);
-  const result: Row[] = [{ label: '‹', url: number > 1 ? url(number - 1) : '', active: false }];
-  let previous = 0;
-  for (const page of [...new Set(shown)].sort((a, b) => a - b)) {
-    if (page - previous > 1) {
-      result.push({ label: '…', url: '', active: false });
-    }
-    result.push({ label: String(page), url: url(page), active: page === number });
-    previous = page;
-  }
-  return [...result, { label: '›', url: number < last ? url(number + 1) : '', active: false }];
 }

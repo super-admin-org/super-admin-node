@@ -1,6 +1,6 @@
 {
   "name": "@super-admin-org/super-admin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Admin panel for Express, NestJS, Koa, Fastify and every other Node.js framework: lists, forms, users, roles, permissions and menu.",
   "license": "MIT",
   "type": "commonjs",
@@ -16,7 +16,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "publishConfig": {
     "access": "public"

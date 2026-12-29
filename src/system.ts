@@ -4,13 +4,15 @@ import { randomBytes } from 'node:crypto';
 import { isProtected, OFF } from './account';
 import type { Tool } from './tools';
 import type { Admin } from './admin';
+import { image } from './cells';
 import { htmlBlock } from './forms';
+import type { Input } from './forms';
 import { keepLinks, keyOf, moveUp, SWITCHES, UserTree } from './hierarchy';
 import type { Hierarchy } from './hierarchy';
 import { escape, html } from './markup';
 import { ADMINISTRATOR } from './permissions';
 import { Resource } from './resource';
-import type { Column } from './resource';
+import type { Column, ResourceOptions } from './resource';
 import { hashPassword } from './security';
 import { Invalid, Limited } from './source';
 import type { Backend, Choice, Id, Row, Source } from './source';
@@ -34,6 +36,7 @@ const MENU: [title: string, icon: string, uri: string][] = [
   ['Change history', 'icon-undo', 'auth/history'],
   ['Templates', 'icon-paint-brush', 'auth/templates'],
   ['Panel settings', 'icon-cog', 'auth/panel'],
+  ['Extensions', 'icon-cubes', 'auth/extensions'],
 ];
 
 const allOf = async (source: Source): Promise<Row[]> => (await source.list({ sort: 'id', perPage: 100_000, counted: false })).rows;
@@ -88,8 +91,10 @@ async function offer(page: Resource, h: Hierarchy | undefined, names: ('roles' |
   };
 }
 
-/** `h` is what the signed-in admin may do. */
-async function usersPage(backend: Backend, h?: Hierarchy): Promise<Resource> {
+const AVATAR: Input = { name: 'avatar', kind: 'image', folder: 'avatars', required: false, maxSize: 2 * 1024 * 1024 };
+
+/** `h` is what the signed-in admin may do, and `pictures` whether the panel can store avatars. */
+async function usersPage(backend: Backend, h?: Hierarchy, pictures = false): Promise<Resource> {
   const [users, roles] = [await backend.system('users'), await backend.system('roles')];
   const [ids, manages, tree] = [(await h?.manageable()) ?? null, await h?.manager(), await h?.tree()];
 
@@ -106,12 +111,17 @@ async function usersPage(backend: Backend, h?: Hierarchy): Promise<Resource> {
   const parent: Column = { name: 'parent_id', label: 'Parent', display: (row) => tree?.names.get(row.parent_id as Id) };
   const switches = h?.enabled && h.actor.isAdministrator ? SWITCHES.filter((one) => one.column) : [];
 
+  const avatar: Column[] = pictures ? [{ name: 'avatar', show: image() }] : [];
+
   const page = new Resource(ids ? new Limited(users, 'id', ids) : users, 'auth/users', {
     title: 'Users',
-    list: ['id', 'username', 'name', parent, 'roles', { name: 'two_factor_confirmed_at', label: 'Two-factor', display: twoFactorBadge }, 'created_at'],
+    list: [
+      'id', ...avatar, 'username', 'name', parent, 'roles', { name: 'two_factor_confirmed_at', label: 'Two-factor', display: twoFactorBadge }, 'created_at',
+    ],
     form: [
       'username',
       'name',
+      ...(pictures ? [AVATAR] : []),
       { name: 'password', kind: 'password', help: KEEP },
       'roles',
       'permissions',
@@ -126,7 +136,7 @@ async function usersPage(backend: Backend, h?: Hierarchy): Promise<Resource> {
       htmlBlock(inherited),
     ],
     show: [
-      'id', 'username', 'name', parent, 'roles', 'permissions',
+      'id', ...avatar, 'username', 'name', parent, 'roles', 'permissions',
       { name: 'inherited', label: 'Inherited permissions', display: async (row) => html(await inherited(row)) },
       'created_at', 'updated_at',
     ],
@@ -255,16 +265,16 @@ async function permissionsPage(backend: Backend, h?: Hierarchy): Promise<Resourc
 }
 
 /** The pages that depend on the place of the signed-in admin in the user hierarchy. */
-export const PLACED: Record<string, (backend: Backend, h?: Hierarchy) => Promise<Resource>> = {
+export const PLACED: Record<string, (backend: Backend, h?: Hierarchy, pictures?: boolean) => Promise<Resource>> = {
   'auth/users': usersPage,
   'auth/roles': rolesPage,
   'auth/permissions': permissionsPage,
 };
 
-export async function systemResources(backend: Backend): Promise<Map<string, Resource>> {
+export async function systemResources(backend: Backend, pictures = false): Promise<Map<string, Resource>> {
   const pages: Resource[] = [];
   for (const page of Object.values(PLACED)) {
-    pages.push(await page(backend));
+    pages.push(await page(backend, undefined, pictures));
   }
   pages.push(
     new Resource(await backend.system('menu'), 'auth/menu', {
@@ -314,10 +324,11 @@ function menuBranch({ icon, title, uri }: Row): unknown {
   return html(`<i class="${escape(icon)}" aria-hidden="true"></i> <strong>${escape(title)}</strong>${link}`);
 }
 
-export function settingResource(users: Source): Resource {
+export function settingResource(users: Source, saving: ResourceOptions['saving'], pictures = false): Resource {
   return new Resource(users, 'auth/setting', {
     list: ['id'],
-    form: ['name', { name: 'password', label: 'New password', kind: 'password', help: KEEP }],
+    saving,
+    form: ['name', ...(pictures ? [AVATAR] : []), { name: 'password', label: 'New password', kind: 'password', help: KEEP }],
   });
 }
 
@@ -351,56 +362,109 @@ export async function install(admin: Admin, options: { username?: string; passwo
   });
 }
 
-/** Adds a menu item for each resource and page that has none, the panel's own pages included. */
-export async function updateMenu(admin: Admin): Promise<string[]> {
-  const menu = await admin.backend.system('menu');
-  const { rows } = await menu.list({ sort: 'order', perPage: 10_000 });
-  const known = rows.map((row) => ((row.uri as string) ?? '').replace(/^\/+|\/+$/g, ''));
-  const done: string[] = [];
-  let last = Math.max(0, ...rows.map((row) => row.order as number));
-  const add = (title: string, icon: string, uri: string, parent: Id = 0, permission: string | null = null): Promise<Id> =>
-    menu.create({ parent_id: parent, order: ++last, title: title.slice(0, 50), icon, uri, permission, is_visible: true });
+/** What the menu has for a page. */
+export interface MenuItem {
+  slug: string;
+  title: string;
+  icon: string;
+  permission?: Tool['permission'];
+  group?: Tool['group'];
+}
 
-  if (rows.length === 0) {
-    await add('Dashboard', 'icon-chart-bar', '/');
-    const parent = await add('Admin', 'icon-server', '');
-    for (const [title, icon, uri] of MENU) {
-      await add(title, icon, uri, parent);
+const trimmed = (uri: unknown): string => ((uri as string | null) ?? '').replace(/^\/+|\/+$/g, '');
+
+/** The menu items of the resources, pages and tools, or of those with these slugs. */
+export async function itemsOf(admin: Admin, slugs?: string[]): Promise<MenuItem[]> {
+  const pages = [...(await admin.ready()).values(), ...admin.pages.values()];
+  const found: MenuItem[] = [
+    ...pages.map(({ slug, title, icon }) => ({ slug, title, icon, permission: admin.guards.get(slug) })), ...admin.tools.values(),
+  ];
+  return slugs ? found.filter(({ slug }) => slugs.includes(slug)) : found;
+}
+
+/** Those that the menu doesn't have, and the slugs of the permissions that don't exist. */
+export async function missingItems(admin: Admin, items: MenuItem[]): Promise<{ items: MenuItem[]; permissions: Set<string> }> {
+  const known = (await allOf(await admin.backend.system('menu'))).map((row) => trimmed(row.uri));
+  const permissions = (await allOf(await admin.backend.system('permissions'))).map((row) => row.slug as string);
+  return {
+    items: items.filter(({ slug }) => !known.includes(slug)),
+    permissions: new Set(items.flatMap(({ permission }) => (permission && !permissions.includes(permission.slug) ? permission.slug : []))),
+  };
+}
+
+/** The menu while items are added at its end. */
+class Menu {
+  readonly known: Set<string>;
+  private readonly groups: Map<string, Id>;
+  private last: number;
+
+  private constructor(
+    private readonly source: Source,
+    readonly rows: Row[],
+  ) {
+    this.known = new Set(rows.map((row) => trimmed(row.uri)));
+    this.groups = new Map(rows.filter((row) => !row.parent_id && !row.uri).map((row) => [row.title as string, row.id as Id]));
+    this.last = Math.max(0, ...rows.map((row) => row.order as number));
+  }
+
+  static async read(admin: Admin): Promise<Menu> {
+    const source = await admin.backend.system('menu');
+    return new Menu(source, (await source.list({ sort: 'order', perPage: 10_000, counted: false })).rows);
+  }
+
+  add(title: string, icon: string, uri: string, parent: Id = 0, permission: string | null = null): Promise<Id> {
+    return this.source.create({ parent_id: parent, order: ++this.last, title: title.slice(0, 50), icon, uri, permission, is_visible: true });
+  }
+
+  async group({ title, icon }: NonNullable<Tool['group']>): Promise<Id> {
+    const id = this.groups.get(title) ?? (await this.add(title, icon, ''));
+    this.groups.set(title, id);
+    return id;
+  }
+}
+
+/** Adds the menu items and permissions that are missing. Returns what it did. */
+export async function addItems(admin: Admin, items: MenuItem[]): Promise<string[]> {
+  const menu = await Menu.read(admin);
+  const done: string[] = [];
+  for (const { slug, title, icon, permission, group } of items) {
+    if (permission) {
+      await addPermission(admin, permission, done);
     }
-    done.push('Created the menu.');
-  } else {
-    const parent = (rows.find((row) => row.uri === 'auth/users')?.parent_id ?? 0) as Id;
-    for (const [title, icon, uri] of MENU.filter(([, , uri]) => !known.includes(uri))) {
-      await add(title, icon, uri, parent);
+    if (!menu.known.has(slug)) {
+      await menu.add(title, icon, slug, group ? await menu.group(group) : 0, permission?.slug ?? null);
       done.push(`Added ${title} to the menu.`);
     }
-  }
-  for (const { slug, title, icon } of [...(await admin.ready()).values(), ...admin.pages.values()]) {
-    if (!known.includes(slug)) {
-      await add(title, icon, slug);
-      done.push(`Added ${title} to the menu.`);
-    }
-  }
-  const groups = new Map(rows.filter((row) => !row.parent_id && !row.uri).map((row) => [row.title as string, row.id as Id]));
-  for (const { slug, title, icon, permission, group } of admin.tools.values()) {
-    await addPermission(admin, permission, done);
-    if (known.includes(slug)) {
-      continue;
-    }
-    if (group && !groups.has(group.title)) {
-      groups.set(group.title, await add(group.title, group.icon, ''));
-    }
-    await add(title, icon, slug, group ? groups.get(group.title) : 0, permission.slug);
-    done.push(`Added ${title} to the menu.`);
   }
   return done;
 }
 
-async function addPermission(admin: Admin, { name, slug, paths }: Tool['permission'], done: string[]): Promise<void> {
+/** Adds a menu item for each resource and page that has none, the panel's own pages included. */
+export async function updateMenu(admin: Admin): Promise<string[]> {
+  const menu = await Menu.read(admin);
+  const done: string[] = [];
+  if (menu.rows.length === 0) {
+    await menu.add('Dashboard', 'icon-chart-bar', '/');
+    const parent = await menu.add('Admin', 'icon-server', '');
+    for (const [title, icon, uri] of MENU) {
+      await menu.add(title, icon, uri, parent);
+    }
+    done.push('Created the menu.');
+  } else {
+    const parent = (menu.rows.find((row) => row.uri === 'auth/users')?.parent_id ?? 0) as Id;
+    for (const [title, icon, uri] of MENU.filter(([, , uri]) => !menu.known.has(uri))) {
+      await menu.add(title, icon, uri, parent);
+      done.push(`Added ${title} to the menu.`);
+    }
+  }
+  return [...done, ...(await addItems(admin, await itemsOf(admin)))];
+}
+
+export async function addPermission(admin: Admin, { name, slug, paths }: Tool['permission'], done: string[], method = ''): Promise<void> {
   const permissions = await admin.backend.system('permissions');
   if (!(await permissions.find('slug', slug))) {
     const free = (await permissions.find('name', name)) ? slug : name;
-    await permissions.create({ name: free, slug, http_method: '', http_path: paths });
+    await permissions.create({ name: free, slug, http_method: method, http_path: paths });
     done.push(`Added the permission ${free}.`);
   }
 }

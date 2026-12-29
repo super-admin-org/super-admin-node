@@ -17,7 +17,32 @@ export interface Tool {
 
 /** Pass it to `admin.extend`. */
 export interface Extension {
+  /** These two show on the page Extensions. */
+  readonly title?: string;
+  readonly description?: string;
   register(admin: Admin): void;
+}
+
+/** An extension of the panel. */
+export interface Installed {
+  name: string;
+  title: string;
+  description: string;
+  /** Its resources, pages and tools. */
+  slugs: string[];
+}
+
+/** Registers an extension and notes what it added. */
+export function installed(admin: Admin, extension: Extension): Installed {
+  const title = extension.title || extension.constructor.name.replace(/([a-z0-9])(?=[A-Z])/g, '$1 ');
+  const base = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'extension';
+  let name = base;
+  for (let number = 2; admin.extensions.some((one) => one.name === name); number++) {
+    name = `${base}-${number}`;
+  }
+  const before = admin.slugs;
+  extension.register(admin);
+  return { name, title, description: extension.description ?? '', slugs: admin.slugs.filter((slug) => !before.includes(slug)) };
 }
 
 export const missing = (): Stop => new Stop(404, 'Page not found', 'The panel has no page with this address.');

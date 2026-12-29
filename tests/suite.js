@@ -11,6 +11,7 @@ const { MASK } = require('../dist/admin');
 const account = require('./account');
 const forms = require('./forms');
 const lists = require('./lists');
+const more = require('./more');
 const pages = require('./pages');
 const tools = require('./tools');
 const tracking = require('./tracking');
@@ -19,7 +20,7 @@ require('../dist/security').COST.n = 16; // The real cost would make the tests m
 
 const PASSWORD = 'correct horse';
 const TABLES = ['shop_notes', 'shop_shelves', 'shop_task_tags', 'shop_tasks', 'shop_events', 'shop_comments', 'shop_post_tags', 'shop_posts', 'shop_tags', 'shop_categories', 'admin_role_menu', 'admin_user_permissions',
-  'admin_role_permissions', 'admin_role_users', 'admin_change_history', 'admin_settings', 'admin_operation_log', 'admin_menu', 'admin_users', 'admin_roles', 'admin_permissions'];
+  'admin_role_permissions', 'admin_role_users', 'admin_config', 'admin_change_history', 'admin_settings', 'admin_operation_log', 'admin_menu', 'admin_users', 'admin_roles', 'admin_permissions'];
 
 function connect() {
   const { SA_TEST_CLIENT: client, SA_TEST_URL: connection } = process.env;
@@ -165,6 +166,7 @@ module.exports = function suite(name, start) {
     pages.add(admin);
     tracking.add(admin);
     tools.add(admin);
+    more.add(admin);
     await install(admin, { password: PASSWORD });
     const server = await start(admin);
     stop = server.stop;
@@ -421,6 +423,7 @@ module.exports = function suite(name, start) {
   account.tests(it, PASSWORD);
   tracking.tests(it, PASSWORD);
   tools.tests(it);
+  more.tests(it, PASSWORD);
 
   it('install can run again, and the application keeps its own pages', async (b) => {
     assert.deepEqual(await install(b.admin, { password: 'other' }), []);

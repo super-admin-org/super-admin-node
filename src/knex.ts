@@ -329,19 +329,19 @@ class KnexSource extends Source {
     await this.rows.whereIn(this.pk, ids).delete();
   }
 
-  private target(name: string): Required<Relation> {
+  private pointed(name: string): Required<Relation> {
     const { table, label = 'name', key = 'id' } = (this.relations[name] ?? this.many[name]) as Relation;
     return { table, label, key };
   }
 
   async choices(name: string): Promise<[Id, string][]> {
-    const { table, label, key } = this.target(name);
+    const { table, label, key } = this.pointed(name);
     const rows = (await this.backend.query(table).select({ key, label }).orderBy(label).limit(MAX_CHOICES)) as Row[];
     return rows.map((row) => [row.key as Id, String(row.label)]);
   }
 
   async labels(name: string, ids: Id[]): Promise<[Id, string][]> {
-    const { table, label, key } = this.target(name);
+    const { table, label, key } = this.pointed(name);
     const columns = await this.backend.columns(table);
     const wanted = kindOf(columns[key]?.type ?? '') === 'integer' ? ids.filter((id) => /^-?\d{1,9}$/.test(String(id))) : ids;
     if (wanted.length === 0) {
@@ -387,6 +387,7 @@ const SYSTEM: Record<SystemTable, [string, SourceOptions]> = {
   operation_log: ['admin_operation_log', {}],
   settings: ['admin_settings', {}],
   history: ['admin_change_history', {}],
+  config: ['admin_config', {}],
 };
 
 export class KnexBackend implements Backend {
@@ -505,6 +506,7 @@ export class KnexBackend implements Backend {
       table.string('username', 190).notNullable().unique();
       table.string('password').notNullable();
       table.string('name').notNullable();
+      table.string('avatar');
       table.text('two_factor_secret');
       table.text('two_factor_recovery_codes');
       table.datetime('two_factor_confirmed_at', { useTz: false }).nullable();
@@ -541,6 +543,13 @@ export class KnexBackend implements Backend {
       table.text('value');
       times(table);
     });
+    await make('admin_config', (table) => {
+      table.increments('id');
+      table.string('name', 190).notNullable().unique();
+      table.text('value');
+      table.text('description');
+      times(table);
+    });
     await make('admin_change_history', (table) => {
       table.bigIncrements('id');
       table.string('batch', 36).notNullable().index();
@@ -568,5 +577,10 @@ export class KnexBackend implements Backend {
     await pivot('admin_role_permissions', roles!, permissions!);
     await pivot('admin_user_permissions', users!, permissions!);
     await pivot('admin_role_menu', roles!, ['menu_id', 'admin_menu']);
+    if (!(await this.knex.schema.hasColumn('admin_users', 'avatar'))) { // A table of version 0.1.
+      await this.knex.schema.alterTable('admin_users', (table) => void table.string('avatar'));
+      this.known.delete('admin_users');
+      this.own.delete('users');
+    }
   }
 }

@@ -285,7 +285,7 @@ export interface SourceOptions {
   kinds?: Record<string, Kind>;
 }
 
-export type SystemTable = 'users' | 'roles' | 'permissions' | 'menu' | 'operation_log' | 'settings' | 'history';
+export type SystemTable = 'users' | 'roles' | 'permissions' | 'menu' | 'operation_log' | 'settings' | 'history' | 'config';
 
 export interface Backend {
   source(table: string, options?: SourceOptions): Promise<Source>;

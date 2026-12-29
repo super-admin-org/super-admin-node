@@ -54,6 +54,8 @@ export interface HelpersOptions {
  * give it only to developers, and think twice before you install the helpers in production.
  */
 export class Helpers implements Extension {
+  readonly title = 'Helpers';
+  readonly description = 'A database terminal, the commands, the routes, and a scaffold. For developers.';
   readonly commands = new Map<string, { help: string; work: CommandWork }>();
   timeout: number;
   private databases: Record<string, Knex>;
